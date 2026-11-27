@@ -221,6 +221,8 @@ namespace MobileGL::MG_State::GLState {
     }
 
     void BufferObject::Respecify(SizeT size, const void* data) {
+        // A mapped pointer must remain valid and writable for the mapping's lifetime.
+        MOBILEGL_ASSERT(!m_isMapped, "Cannot redefine storage while the buffer is mapped.");
         // The store a live mapping wrote into is about to be replaced, so landing those
         // bytes into it would copy a whole mapped range (an adopted arena's map is the
         // arena) into storage the next line hands back.
@@ -249,8 +251,9 @@ namespace MobileGL::MG_State::GLState {
     }
 
     void BufferObject::AllocateImmutableStorage(SizeT size, const void* data, GLbitfield storageFlags) {
-        // Same as Respecify: the bytes a live mapping staged have nowhere to land, the
+        // Same as Respecify: the bytes a live mapping staged have nowhere to land, and the
         // store they belong to is being replaced.
+        MOBILEGL_ASSERT(!m_isMapped, "Cannot redefine storage while the buffer is mapped.");
         ReleaseMemory(false);
         RedefineStorage(size);
         if (data) {
@@ -893,9 +896,9 @@ namespace MobileGL::MG_State::GLState {
             if (!m_resource.IsGpuResident() && (access & BufferMappingAccessBit::Write) &&
                 !(access & BufferMappingAccessBit::FlushExplicit) && MG_Pipe::MGPipeResourceSubsystemEnabled()) {
                 if (void* pushedBase = MG_Pipe::MGPipeEmitMapPersistent(*this)) {
-                    // P11 B2 made this reachable (a T0 adoption), so the tracker lets go of the
-                    // shadow range WHILE THE SHADOW IS STILL OURS: AdoptPersistentMap frees it, and
-                    // an untrack after that would mprotect pages the buffer no longer owns.
+                    // Drop membership while the shadow is still ours: AdoptPersistentMap
+                    // releases it, and a later forget would name a store this buffer no
+                    // longer owns.
                     MG_Record::PersistentMapTracker::Instance().Forget(*this);
                     m_resource.AdoptPersistentMap(pushedBase);
                     // An adoption takes the buffer OUT of the push set and out of the
@@ -938,14 +941,6 @@ namespace MobileGL::MG_State::GLState {
         RefuseLegacyBufferArmFromApplyThread("MappedData");
 #endif
         return m_resource.Bytes();
-    }
-
-    SizeT BufferObject::ShadowAllocationBytes() const {
-        // The extent of the very pointer MappedData() hands out, read by the same caller
-        // (the tracker's registration) on the same thread: the same rule-E surface, the
-        // same refusal.
-        RefuseLegacyBufferArmFromApplyThread("ShadowAllocationBytes");
-        return m_resource.ShadowAllocationBytes();
     }
 
     Bool BufferObject::IsBackendPersistentMapped() const {
