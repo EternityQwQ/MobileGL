@@ -75,6 +75,11 @@ jobs:
       CCACHE_NOHASHDIR: "true"
       MOBILEGL_CMAKE_COMPILER_LAUNCHER: ccache
       MOBILEGL_CI_DISAGGREGATED: ${{ (github.ref_name == 'dev' || github.ref_name == 'feat/disaggregated' || github.ref_name == 'codex/fix-github-ci' || github.ref_name == 'cleanup' || (github.event_name == 'workflow_dispatch' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main'))) && 'ON' || 'OFF' }}
+      # Repository signing secrets. A fork does not inherit them; the step below
+      # generates an ephemeral key when any of the three is missing.
+      SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+      SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+      SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
 
     steps:
       - name: Checkout repo
@@ -98,6 +103,24 @@ jobs:
         with:
           distribution: zulu
           java-version: '17'
+
+      - name: Prepare release signing key
+        run: |
+          if [[ -n "${SIGNING_STORE_PASSWORD}" && -n "${SIGNING_KEY_ALIAS}" && -n "${SIGNING_KEY_PASSWORD}" ]]; then
+            echo "Using repository signing secrets."
+            exit 0
+          fi
+          echo "::warning::Repository signing secrets are absent; generating an ephemeral CI key."
+          rm -f android-plugin/keystore.jks
+          keytool -genkeypair -keystore android-plugin/keystore.jks \
+            -storepass "mobilegl-ci" -keypass "mobilegl-ci" \
+            -alias "mobilegl-ci" -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=MobileGL CI"
+          {
+            echo "SIGNING_STORE_PASSWORD=mobilegl-ci"
+            echo "SIGNING_KEY_ALIAS=mobilegl-ci"
+            echo "SIGNING_KEY_PASSWORD=mobilegl-ci"
+          } >> "$GITHUB_ENV"
 
       - name: Android replay lifecycle regression
         run: python3 tools/trace_replay/test_android_lifecycle.py
@@ -168,10 +191,6 @@ jobs:
           -Pmobilegl.buildDisaggregated="${MOBILEGL_CI_DISAGGREGATED}"
           -Pmobilegl.buildDisaggregatedInproc="${MOBILEGL_CI_DISAGGREGATED}"
           --parallel --max-workers "$(nproc)"
-        env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
 
       - name: Download ANGLE x86_64 libraries
         run: |
@@ -216,10 +235,6 @@ jobs:
           -Pmobilegl.buildDisaggregated="${MOBILEGL_CI_DISAGGREGATED}"
           -Pmobilegl.buildDisaggregatedInproc="${MOBILEGL_CI_DISAGGREGATED}"
           --parallel --max-workers "$(nproc)"
-        env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
 
       - name: Show ccache stats
         if: always()
